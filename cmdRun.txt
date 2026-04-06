@@ -1,0 +1,95 @@
+cd C:\code_base\claude    
+C:\msys64\mingw64\bin\python3.exe sysmon.py
+
+
+earlier
+
+--------------------------------------------------------------
+  System Monitor   2026-04-03 16:10:57   (Ctrl+C to stop)
+--------------------------------------------------------------
+  CPU   [#######-------------]  35.3%      2419.0 MHz
+  RAM   [#################---]  85.1% !    7.04/8.28 GB
+  Swap  [#-------------------]   5.3%      1.35/25.41 GB
+  Disk  [###############-----]  77.6%      396.2/510.8 GB
+--------------------------------------------------------------
+  Net UP        2.5 KB/s   Net DOWN      3.4 KB/s
+  Total UP 164.7 MB          Total DOWN 1184.7 MB
+  Processes: 261
+--------------------------------------------------------------
+  No warnings/errors in last 60s  OK
+--------------------------------------------------------------
+  Logs -> C:\code_base\claude\sysmon_logs\stats.csv
+
+Stopped. Run with --report to see summary.
+
+
+What the network section shows:                           
+
+  ┌───────────────────┬───────────────────────────────────────────────┐
+  │       Field       │                    Meaning                    │
+  ├───────────────────┼───────────────────────────────────────────────┤
+  │ *[Wi-Fi]          │ * = active interface (has traffic this cycle) │
+  ├───────────────────┼───────────────────────────────────────────────┤
+  │ UP / DOWN KB/s    │ Real-time speed per interface                 │
+  ├───────────────────┼───────────────────────────────────────────────┤
+  │ ESTABLISHED 23    │ Active TCP connections right now              │
+  ├───────────────────┼───────────────────────────────────────────────┤
+  │ LISTEN 23         │ Services waiting for connections              │
+  ├───────────────────┼───────────────────────────────────────────────┤
+  │ TIME_WAIT 17      │ Recently closed connections draining          │
+  ├───────────────────┼───────────────────────────────────────────────┤
+  │ Internet: ONLINE  │ Can reach internet                            │
+  ├───────────────────┼───────────────────────────────────────────────┤
+  │ Latency 7ms / 6ms │ Round-trip to Google DNS and Cloudflare       │
+  └───────────────────┴───────────────────────────────────────────────┘
+
+  Your current status:
+  - Wi-Fi is your only active interface (Ethernet unused)
+  - Excellent latency — 7ms to Google, 6ms to Cloudflare
+  - RAM still at 85%+ — worth closing some browser tabs or apps
+
+
+
+==============================================================
+  System Monitor   2026-04-03 16:12:40   (Ctrl+C to stop)
+==============================================================
+  CPU   [######--------------]  32.0%      2419.0 MHz
+  RAM   [#################---]  85.0% !    7.03/8.28 GB
+  Swap  [#-------------------]   5.3%      1.35/25.41 GB
+  Disk  [###############-----]  77.6%      396.2/510.8 GB
+  Processes: 261
+--------------------------------------------------------------
+  NETWORK
+--------------------------------------------------------------
+   [Ethernet]  UP     0.0 KB/s  DOWN     0.0 KB/s  (total UP 0.0MB / DOWN 0.0MB)
+   [Local Area Connect]  UP     0.0 KB/s  DOWN     0.0 KB/s  (total UP 0.0MB / DOWN 0.0MB)
+  *[Wi-Fi]  UP     2.1 KB/s  DOWN     1.8 KB/s  (total UP 164.9MB / DOWN 1184.9MB)
+
+  Connections:  ESTABLISHED  22   LISTEN  23   TIME_WAIT  22   TOTAL 102
+
+  Internet: ONLINE  OK
+  Latency:  Google DNS (8.8.8.8)      6 ms     Cloudflare (1.1.1.1)     14 ms
+--------------------------------------------------------------
+  No warnings/errors in last 60s  OK
+--------------------------------------------------------------
+  Logs -> C:\code_base\claude\sysmon_logs
+
+
+PS C:\code_base\claude> Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 10 Name, @{n='RAM_MB';e={[math]::Round($_.WorkingSet64/1MB,1)}} | Format-Table -AutoSize
+
+Name      RAM_MB
+----      ------
+claude     704.7
+SearchApp  338.4
+MsMpEng    335.2
+Code       323.4
+msedge     297.6
+chrome     246.1
+claude     244.4
+chrome     194.4
+explorer   190.7
+Code       173.4
+
+
+PS C:\code_base\claude> C:\msys64\mingw64\bin\python3.exe sysmon.py --web
+Web dashboard: http://localhost:8080/ (open url in browser)

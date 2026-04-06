@@ -1,0 +1,1460 @@
+Could you review the project (probably do read README) ? Based on project, please add following. 
+
+1- CLAUDE.md is already there, have a look and you might wish to fine tune or add on more in that? Also add build commands (CMake), data collector testing pattern, C memory/threading conventions, ML subsystem notes, MCP/web API conventions, debug plugin commands
+
+
+2- Add skills, should not just be copy of README or CLAUDE.md, must be very specific and useful for further working with this project. Actionable reference src directory map, collector anatomy, C daemon internals, health alert syntax, DynCfg protocol, streaming parent-child, DB engine tiers, MCP server endpoints
+
+
+3- Add Hooks, based on this project what all hooks you think shall be there? Don't just add basic restrictions but a comprehensive hooks to control mishappening with the project. Pre-tool-call hooks covering: metadata.yaml sync enforcement, clang-format gating, mallocz/freez pattern enforcement, test coverage check, no-direct-malloc in hot paths, collector file set completeness, alert unit consistency
+
+
+4- Based on existing test cases in the project, what else do you think shall be added to make a comprehensive test suit for this project ? Gaps: DB engine tier boundary tests, ACLK message serialization, ML model training/anomaly boundary, streaming backpressure, DynCfg schema validation, web API auth/URL edge cases (already partially covered), collector mock testdata completeness, health alert evaluation logic.
+
+
+First of all plan about above prompt, then ask me to start adding/updating
+
+                                                                                                                
+                                                                                                                                    
+ Here is Claude's plan:                                                                                                             ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ Netdata Project: Claude Code Enhancements Plan                                                                                                                                             
+ Context
+
+ The Netdata project is a large, multi-language real-time monitoring platform (600+ C files, 342+ Go files, Rust crates, Python
+ collectors). The project has a solid foundation (CLAUDE.md, CI pipelines, 139 Go test files) but is missing project-level Claude
+ Code integration: no .claude/commands/ skills, no hooks, and several test gaps. This plan adds all four requested areas: CLAUDE.md
+  improvements, project skills, safety/quality hooks, and targeted test additions.
+
+ ---
+ Part 1: CLAUDE.md Additions
+
+ File: C:\code_base\claude\netdata-master\CLAUDE.md
+
+ Append 5 new sections (do NOT remove existing content):
+
+ 1. Go Collector Development Checklist
+
+ - src/go/CLAUDE.md just redirects to AGENTS.md — pull key facts into root CLAUDE.md as a quick-reference section
+ - Required module methods: Init, Check, Charts, Collect, Cleanup, Configuration
+ - Critical data rules: never cache values to fill gaps; nil from Collect() = metric gap; use int64 × multiplier for floats
+ - Registration pattern (//go:embed "config_schema.json" + module.Register)
+ - Verification before PR: go fmt ./... && go vet ./... && go test ./... -race -count=1 inside src/go/
+
+ 2. Database and RRD Patterns
+
+ - Core RRD sequence: rrddim_add() → rrddim_set() → rrdset_done() — never hold locks across rrdset_done()
+ - SQLite (src/database/sqlite/) — use prepared statements, see sqlite_metadata.c for pattern
+ - Shared metric contexts go in src/collectors/common-contexts/
+
+ 3. ACLK and Streaming Patterns
+
+ - ACLK public API: src/aclk/aclk.h; message directions: aclk_tx_msgs.c (→cloud), aclk_rx_msgs.c (←cloud)
+ - New capabilities declared in aclk_capas.c
+ - Streaming topology configured via stream.conf
+
+ 4. Multi-Language Interaction Patterns
+
+ - Go→Agent: stdout Netdata text protocol via src/go/pkg/netdataapi/ (CHART→DIM→BEGIN→SET→END)
+ - Rust→Agent: src/crates/netdata-plugin/protocol tokio codec
+ - Python→Agent: legacy src/collectors/python.d.plugin/python_modules/bases/ — prefer Go for new collectors
+
+ 5. C Testing Conventions
+
+ - Tests embedded in src/daemon/unit_test.c (declared in unit_test.h)
+ - Build flags: CFLAGS="-O1 -DNETDATA_INTERNAL_CHECKS=1 -DNETDATA_VERIFY_LOCKS=1"
+ - For plugin-specific tests, create a tests/ subdirectory (see cgroups.plugin/tests/ pattern)
+ - Use fprintf(stderr, ...) for test output; return non-zero on failure
+
+ ---
+ Part 2: Project Skills
+
+ Directory to create: C:\code_base\claude\netdata-master\.claude\commands\
+
+ Create 5 skill files (.md files, invoked as /new-collector, /verify-collector, etc.):
+
+ new-collector.md
+
+ Walks through creating a complete new Go collector end-to-end:
+ 1. Ask: name, plugin (go.d vs ibm.d), protocol, top 3-5 metrics, default port
+ 2. Show full directory structure and all 8 required files
+ 3. Provide exact struct template for collector.go with Init/Check/Charts/Collect/Cleanup/Configuration
+ 4. Generate charts.go pattern (static + dynamic templates)
+ 5. Generate minimal valid config_schema.json (draft-07)
+ 6. Reference metadata.yaml structure from an existing collector as template
+ 7. Provide collector_test.go table-driven test pattern with httptest.NewServer
+ 8. Final consistency checklist: dimension IDs ↔ collect keys, units in charts ↔ metadata.yaml, config fields ↔ schema ↔ README
+
+ verify-collector.md
+
+ Audits an existing collector for all 6-file consistency:
+ 1. File existence check (missing file = immediate error)
+ 2. Metrics consistency: dimension IDs in charts.go ↔ map keys in collect.go ↔ contexts in metadata.yaml
+ 3. Units cross-check: charts.go Units field ↔ metadata.yaml metric units
+ 4. Config consistency: Config struct fields ↔ config_schema.json properties ↔ stock .conf ↔ README
+ 5. Anti-pattern audit: cached values in Collect(), missing nil return on failure, missing precision multiplier
+ 6. Structured report: ERRORS / WARNINGS / MISSING FILES / INCONSISTENCIES / PASSED
+
+ run-tests.md
+
+ Smart test runner based on changed files:
+ 1. git diff --name-only HEAD → categorize by language (Go/C/Rust/Python/YAML/shell)
+ 2. Go: cd src/go && go fmt ./... && go vet ./... && go test ./... -race -count=1
+ 3. C: cmake -S . -B build -G Ninja && cmake --build build --parallel
+ 4. Rust: cd src/crates && cargo test --workspace
+ 5. YAML: yamllint -c .yamllint.yml <files>
+ 6. Shell: shellcheck <files>
+ 7. If collector .go files changed: automatically invoke /verify-collector
+ 8. Summary report with pass/fail per suite
+
+ check-metrics.md
+
+ Audits metric naming and units for Netdata conventions:
+ - Chart context format: <plugin>.<metric_group> (lowercase, dots, no hyphens)
+ - Approved unit strings table (e.g., percentage not %, milliseconds not ms)
+ - Chart type rules (Line/Stacked/Area usage)
+ - Cross-check charts.go ↔ metadata.yaml for unit mismatches
+ - Flag duplicate dimension IDs and malformed context names
+
+ health-alert.md
+
+ Generates a complete health alert pair:
+ 1. Ask: metric/dimension, threshold, severity (warning/critical), persistence duration
+ 2. Generate metadata.yaml alerts: entry with correct fields
+ 3. Generate health.d/<collector>.conf with proper alarm:, on:, lookup:, warn:, crit:, delay:, info:, to: syntax
+ 4. Alert naming rules: <collector>_<metric>_<adjective>, lowercase, underscores
+ 5. Always include delay: down 15m multiplier 1.5 max 1h for flap prevention
+ 6. Remind that both files are part of the 6-file consistency requirement
+
+ ---
+ Part 3: Hooks
+
+ File to modify: C:\Users\Pawan Mishra\.claude\settings.json
+
+ Add a "hooks" key at the top level alongside the existing "permissions" key. The settings.json currently has: permissions,
+ extraKnownMarketplaces, autoUpdatesChannel, skipDangerousModePermissionPrompt.
+
+ Hook Design
+
+ PreToolUse — Safety/Blocking (3 rules):
+
+ {
+   "matcher": "Bash",
+   "hooks": [{
+     "type": "command",
+     "command": "bash -c 'echo \"$CLAUDE_TOOL_INPUT\" | python3 -c \"import sys,json;
+ cmd=json.load(sys.stdin).get(\\\"command\\\",\\\"\\\"); import re; blocked=[]; (\\\"force push\\\" in cmd or re.search(r\\\"git
+ push.*-[^-]*f\\\",cmd)) and blocked.append(\\\"Force push blocked: use PRs instead.\\\"); re.search(r\\\"(rm|git
+ rm).*metadata\\\\.yaml\\\",cmd) and blocked.append(\\\"Deleting metadata.yaml blocked: protected file (CLAUDE.md Collector
+ Consistency).\\\"); re.search(r\\\"(rm|git rm).*(health\\\\.d/|health_alarms)\\\",cmd) and blocked.append(\\\"Deleting health
+ alert files blocked: protected path.\\\"); [print(b) for b in blocked]; exit(1 if blocked else 0)\"'"
+   }]
+ }
+
+ Blocks: git push --force/-f, rm metadata.yaml, rm health.d/* files.
+
+ PostToolUse — Code Quality (auto-format + consistency reminder):
+
+ After any Write/Edit to .go files → run go fmt on the package.
+ After any Write/Edit to .c/.h files → run clang-format -i if available.
+ After any Write/Edit to .yaml/.yml → run yamllint with project config.
+ After any Write/Edit to a collector .go (non-test) → check if metadata.yaml, config_schema.json, README.md exist in same dir and
+ warn if missing.
+
+ {
+   "matcher": "Write|Edit",
+   "hooks": [
+     {
+       "type": "command",
+       "command": "bash -c 'FILE=$(echo \"$CLAUDE_TOOL_INPUT\" | python3 -c \"import sys,json;
+ print(json.load(sys.stdin).get(\\\"file_path\\\",\\\"\\\"))\" 2>/dev/null); [ -z \"$FILE\" ] && exit 0; EXT=\"${FILE##*.}\"; if [
+ \"$EXT\" = \"go\" ]; then PKG=$(dirname \"$FILE\"); (cd \"$(git -C \"$(dirname $FILE)\" rev-parse --show-toplevel
+ 2>/dev/null)/src/go\" 2>/dev/null && go fmt \"./$(realpath --relative-to=. \"$PKG\" 2>/dev/null || echo .)\" 2>&1) | grep -v
+ \"^$\" && echo \"[hook] go fmt applied\"; fi; if [ \"$EXT\" = \"c\" ] || [ \"$EXT\" = \"h\" ]; then which clang-format >/dev/null
+ 2>&1 && clang-format --style=file -i \"$FILE\" && echo \"[hook] clang-format applied to $(basename $FILE)\"; fi; if [ \"$EXT\" =
+ \"yaml\" ] || [ \"$EXT\" = \"yml\" ]; then ROOT=$(git -C \"$(dirname $FILE)\" rev-parse --show-toplevel 2>/dev/null); [ -f
+ \"$ROOT/.yamllint.yml\" ] && yamllint -c \"$ROOT/.yamllint.yml\" \"$FILE\" 2>&1 | head -10 | sed \"s/^/[yamllint] /\"; fi'"
+     },
+     {
+       "type": "command",
+       "command": "bash -c 'FILE=$(echo \"$CLAUDE_TOOL_INPUT\" | python3 -c \"import sys,json;
+ print(json.load(sys.stdin).get(\\\"file_path\\\",\\\"\\\"))\" 2>/dev/null); [ -z \"$FILE\" ] && exit 0; echo \"$FILE\" | grep -qE
+ \"src/go/.*collector.*/.*\\.go$\" || exit 0; echo \"$FILE\" | grep -q \"_test.go\" && exit 0; DIR=$(dirname \"$FILE\");
+ MISSING=\"\"; [ ! -f \"$DIR/metadata.yaml\" ] && MISSING=\"$MISSING metadata.yaml\"; [ ! -f \"$DIR/config_schema.json\" ] &&
+ MISSING=\"$MISSING config_schema.json\"; [ ! -f \"$DIR/README.md\" ] && MISSING=\"$MISSING README.md\"; [ -n \"$MISSING\" ] &&
+ echo \"[collector-check] WARNING: Collector $FILE modified but missing:$MISSING — see CLAUDE.md Collector Consistency
+ Requirements\" >&2; exit 0'"
+     }
+   ]
+ }
+
+ Stop — Reminder (informational):
+
+ After Claude finishes a session, checks git diff --name-only HEAD and emits language-specific test reminders.
+
+ {
+   "hooks": [{
+     "type": "command",
+     "command": "bash -c 'CHANGED=$(git diff --name-only HEAD 2>/dev/null); echo \"$CHANGED\" | grep -q \"\\.go$\" && echo
+ \"[reminder] Go files changed → run: cd src/go && go test ./... -race -count=1\"; echo \"$CHANGED\" | grep -qE \"\\.c$|\\.h$\" &&
+ echo \"[reminder] C files changed → rebuild with cmake and run tests\"; echo \"$CHANGED\" | grep -q \"\\.rs$\" && echo
+ \"[reminder] Rust files changed → run: cargo test --workspace in src/crates/\"; exit 0'"
+   }]
+ }
+
+ Note on Hook Env Variables
+
+ Claude Code passes tool input to hook commands via $CLAUDE_TOOL_INPUT (JSON string). The commands above use python3 -c to parse it
+  — Python 3 is available on the system per existing settings.json. All hooks exit 0 on unexpected input so they never block
+ unrelated operations.
+
+ ---
+ Part 4: Test Suite Additions
+
+ Prioritized by impact and effort:
+
+ Priority 1 (High Impact, Low Effort): tlscfg — Complete Existing Stub
+
+ File: src/go/pkg/tlscfg/config_test.go
+ Current file has an empty TestNewClientTLSConfig with a TODO comment.
+
+ Tests to add (table-driven):
+ - Empty config → nil, nil (no TLS when nothing configured)
+ - InsecureSkipVerify: true alone → non-nil config with InsecureSkipVerify: true
+ - TLSCA pointing to non-existent file → returns error
+ - TLSCert without TLSKey → returns validation error
+ - All three set with valid test PEM files → non-nil config with populated certs/CA
+
+ Also create src/go/pkg/tlscfg/testdata/ with generated self-signed test certs (CA cert, client cert+key).
+
+ Priority 2 (High Impact, Medium Effort): web.Client — Missing Coverage
+
+ File: src/go/pkg/web/client_test.go (new file)
+
+ client.go has DoHTTP, RequestJSON, RequestXML, OnNokCode — none tested. Add:
+ - RequestJSON decodes 200 response into struct correctly
+ - RequestXML decodes 200 XML response into struct correctly
+ - Non-2xx without OnNokCode returns error with status code
+ - OnNokCode callback invoked for non-2xx
+ - Connection refused returns wrapped error
+ - Malformed JSON returns decode error
+
+ Pattern: httptest.NewServer for controlled responses; follow client_config_test.go in same package.
+
+ Priority 3 (Low Effort): netdataapi — Add Missing Method Tests
+
+ File: src/go/pkg/netdataapi/api_test.go (extend)
+
+ FUNCTIONGLOBAL (api.go:198) and FUNCTIONREMOVE (api.go:212) are implemented but untested. Add:
+ - TestFUNCTIONGLOBAL: verify exact byte output for FunctionGlobalOpts struct
+ - TestFUNCTIONREMOVE: verify exact byte output for a name string
+
+ Follow exact pattern of TestFUNCRESULT already in the file.
+
+ Priority 4 (Medium Impact): C — Health Alarm Log Tests
+
+ Files: src/daemon/unit_test.h (add declarations) + src/daemon/unit_test.c (add implementation)
+
+ Health evaluation (src/database/sqlite/sqlite_health.c) has no isolated tests. Add:
+ - int unit_test_health_alarm_log_insert(void) — insert synthetic alarm into in-memory SQLite, verify fields
+ - int unit_test_health_alarm_log_query(void) — query back and verify all fields match
+
+ Pattern: follow test_sqlite() style — in-memory SQLite DB, fprintf(stderr,...) for output, return non-zero on failure.
+
+ Priority 5 (Medium Impact): Rust — flatten_otel Integration Tests
+
+ File: src/crates/netdata-otel/flatten_otel/tests/flatten_metrics_test.rs (new file)
+
+ No integration tests exist for flatten_otel crate. Add tests for:
+ - Empty ExportMetricsServiceRequest → empty Vec
+ - Single gauge metric → correct JSON field names and values
+ - Sum metric with AGGREGATION_TEMPORALITY_CUMULATIVE → correct fields
+ - json_from_key_value_list with nested KvlistValue → dot-notation flattening
+ - json_from_resource → resource.attributes.* prefix
+
+ Follow pattern of journal-engine/tests/multi_file_pagination.rs.
+
+ Priority 6 (Low/Legacy): Python — HAProxy Unit Tests
+
+ File: src/collectors/python.d.plugin/haproxy/test_haproxy.py (new file)
+
+ Zero tests exist for any Python collector. Use unittest + unittest.mock:
+ - CSV stats parsing → verify metric dict structure
+ - Backend DOWN/OPEN/MAINT state → correct integer values
+ - Connection failure → returns None/empty (mock socket.connect to raise)
+
+ ---
+ Critical Files to Create/Modify
+
+ ┌─────────────────────────────────────────────────────────────────────────┬────────────────────────────────────┐
+ │                                  File                                   │               Action               │
+ ├─────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┤
+ │ C:\code_base\claude\netdata-master\CLAUDE.md                            │ Append 5 sections                  │
+ ├─────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┤
+ │ C:\code_base\claude\netdata-master\.claude\commands\new-collector.md    │ Create                             │
+ ├─────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┤
+ │ C:\code_base\claude\netdata-master\.claude\commands\verify-collector.md │ Create                             │
+ ├─────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┤
+ │ C:\code_base\claude\netdata-master\.claude\commands\run-tests.md        │ Create                             │
+ ├─────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┤
+ │ C:\code_base\claude\netdata-master\.claude\commands\check-metrics.md    │ Create                             │
+ ├─────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┤
+ │ C:\code_base\claude\netdata-master\.claude\commands\health-alert.md     │ Create                             │
+ ├─────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┤
+ │ C:\Users\Pawan Mishra\.claude\settings.json                             │ Add "hooks" key                    │
+ ├─────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┤
+ │ src/go/pkg/tlscfg/config_test.go                                        │ Replace empty stub with real tests │
+ ├─────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┤
+ │ src/go/pkg/tlscfg/testdata/                                             │ Create test PEM files              │
+ ├─────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┤
+ │ src/go/pkg/web/client_test.go                                           │ Create new                         │
+ ├─────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┤
+ │ src/go/pkg/netdataapi/api_test.go                                       │ Extend with 2 test functions       │
+ ├─────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┤
+ │ src/daemon/unit_test.h + unit_test.c                                    │ Add health alarm test functions    │
+ ├─────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┤
+ │ src/crates/netdata-otel/flatten_otel/tests/flatten_metrics_test.rs      │ Create new                         │
+ ├─────────────────────────────────────────────────────────────────────────┼────────────────────────────────────┤
+ │ src/collectors/python.d.plugin/haproxy/test_haproxy.py                  │ Create new                         │
+ └─────────────────────────────────────────────────────────────────────────┴────────────────────────────────────┘
+
+ Reusable Patterns to Follow
+
+ - Go tests: src/go/pkg/netdataapi/api_test.go — exact style (bytes.Buffer + require.Equal)
+ - Go TLS tests: src/go/pkg/web/client_config_test.go — httptest.NewTLSServer
+ - Rust integration tests: src/crates/journal-engine/tests/multi_file_pagination.rs
+ - C unit tests: src/daemon/unit_test.c + src/collectors/cgroups.plugin/tests/
+ - Existing collector for new-collector template: src/go/plugin/go.d/collector/nginx/
+
+ Verification
+
+ After implementation:
+ 1. cd src/go && go test ./pkg/tlscfg/... ./pkg/web/... ./pkg/netdataapi/... -race -v — all Pass
+ 2. cd src/crates && cargo test -p flatten_otel — all Pass
+ 3. Invoke /verify-collector nginx — skill executes and produces report
+ 4. Edit a .go file in a collector dir — PostToolUse hook fires, consistency warning if metadata.yaml absent
+ 5. Attempt git push --force in bash — PreToolUse hook blocks with message
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ Claude has written up a plan and is ready to execute. Would you like to proceed?
+
+ ❯ 1. Yes, auto-accept edits
+   2. Yes, manually approve edits
+   3. Tell Claude what to change
+      shift+tab to approve with this feedback
+
+ ctrl-g to edit in Notepad · ~\.claude\plans\ethereal-imagining-deer.md
+
+Planned for 18:03 Minutes. Eaten 65k tokens. 
+
+
+
+
+
+
+
+Here's a summary of all hooks configured in ~/.claude/settings.json:
+                                       
+  ---                                                                                           
+  PreToolUse Hooks
+                                                                                                                                                                               Bash commands — BLOCKED (exit 1)
+                                                                                                                                                                                 ┌──────────────────────────────────────────────────────────┬──────────────────────────────────────────────────┐                                                          
+  │                         Pattern                          │                      Reason                      │
+  ├──────────────────────────────────────────────────────────┼──────────────────────────────────────────────────┤
+  │ git push --force / -f                                    │ Force push not allowed — use a PR                │
+  ├──────────────────────────────────────────────────────────┼──────────────────────────────────────────────────┤
+  │ git push origin master/main                              │ Direct push to main branch — open a PR           │
+  ├──────────────────────────────────────────────────────────┼──────────────────────────────────────────────────┤
+  │ rm/git rm on metadata.yaml                               │ Protected file — see CLAUDE.md                   │
+  ├──────────────────────────────────────────────────────────┼──────────────────────────────────────────────────┤
+  │ rm/git rm on health.d/ or health_alarms                  │ Health alert files are protected                 │
+  ├──────────────────────────────────────────────────────────┼──────────────────────────────────────────────────┤
+  │ rm -rf src/go/plugin/go.d/collector/<name>               │ Must also update go.d.conf and init imports      │
+  ├──────────────────────────────────────────────────────────┼──────────────────────────────────────────────────┤
+  │ rm -rf src/database                                      │ Requires explicit approval                       │
+  ├──────────────────────────────────────────────────────────┼──────────────────────────────────────────────────┤
+  │ rm/mv/truncate on aclk_tx_msgs, aclk_rx_msgs, aclk_capas │ ACLK protocol files are high blast-radius        │
+  ├──────────────────────────────────────────────────────────┼──────────────────────────────────────────────────┤
+  │ modprobe -r/rmmod on drivers                             │ Drops connectivity                               │
+  ├──────────────────────────────────────────────────────────┼──────────────────────────────────────────────────┤
+  │ iptables DROP/REJECT on multicast (239.x)                │ Breaks Network                                   │
+  ├──────────────────────────────────────────────────────────┼──────────────────────────────────────────────────┤
+  │ kill -9                                                  │ Use graceful shutdown — may corrupt state        │
+  ├──────────────────────────────────────────────────────────┼──────────────────────────────────────────────────┤
+  │ vim/sed -i/tee on risk_limits/rms.conf                   │ Edit via config management, not direct file edit │
+  ├──────────────────────────────────────────────────────────┼──────────────────────────────────────────────────┤
+  │ rm on .dat/.bin/.raw data files                          │ Deleting stored data is irreversible             │
+  └──────────────────────────────────────────────────────────┴──────────────────────────────────────────────────┘
+
+  Bash commands — WARNINGS (allowed but flagged)
+
+  ┌────────────────────────────────────────────┬────────────────────────────────────────────────┐
+  │                  Pattern                   │                    Warning                     │
+  ├────────────────────────────────────────────┼────────────────────────────────────────────────┤
+  │ go mod tidy                                │ May drop deps — review go.sum diff after       │
+  ├────────────────────────────────────────────┼────────────────────────────────────────────────┤
+  │ Hugepage sysfs writes                      │ Verify ring buffers still aligned after reboot │
+  ├────────────────────────────────────────────┼────────────────────────────────────────────────┤
+  │ set_irq_affinity, ethtool -L/-G            │ Re-verify CPU pinning for gateway/adapter      │
+  ├────────────────────────────────────────────┼────────────────────────────────────────────────┤
+  │ systemctl stop/disable on trading services │ Confirm positions are flat first               │
+  └────────────────────────────────────────────┴────────────────────────────────────────────────┘
+
+  Write/Edit — BLOCKED
+
+  ┌────────────────────┬────────────────────┐
+  │      Pattern       │       Reason       │
+  ├────────────────────┼────────────────────┤
+  │ Writing to vendor/ │ Use go mod instead │
+  └────────────────────┴────────────────────┘
+
+  Write/Edit — WARNINGS
+
+  ┌───────────────────────────────────────────────────────────────┬─────────────────────────────────────────────────┐
+  │                            Pattern                            │                     Warning                     │
+  ├───────────────────────────────────────────────────────────────┼─────────────────────────────────────────────────┤
+  │ src/go/pkg/netdataapi/api.go                                  │ Verify all language plugins compile             │
+  ├───────────────────────────────────────────────────────────────┼─────────────────────────────────────────────────┤
+  │ src/database/engine/                                          │ Lock-free page cache — review locking carefully │
+  ├───────────────────────────────────────────────────────────────┼─────────────────────────────────────────────────┤
+  │ .github/workflows or CODEOWNERS                               │ Affects all contributors                        │
+  ├───────────────────────────────────────────────────────────────┼─────────────────────────────────────────────────┤
+  │ Trading hot-path files (oms, gateway, order, execution, etc.) │ Review for lock/alloc/exception regressions     │
+  ├───────────────────────────────────────────────────────────────┼─────────────────────────────────────────────────┤
+  │ Lock-free data structures (ring_buffer, OfQueue, spsc, etc.)  │ Verify memory ordering and cache alignment      │
+  ├───────────────────────────────────────────────────────────────┼─────────────────────────────────────────────────┤
+  │ Risk/position/PnL files                                       │ Verify limits and margin calculations unchanged │
+  ├───────────────────────────────────────────────────────────────┼─────────────────────────────────────────────────┤
+  │ protocol handlers                                             │ Verify with vendor api                          │
+  ├───────────────────────────────────────────────────────────────┼─────────────────────────────────────────────────┤
+ 
+
+  ---
+  PostToolUse Hooks (after Write/Edit)
+
+  1. Auto-format — runs go fmt on .go, clang-format on .c/.h, rustfmt on .rs, py_compile syntax check on .py
+  2. Collector completeness check — warns if metadata.yaml, config_schema.json, or README.md are missing alongside Go collector code
+  3. C/C++ code quality check — warns on:
+    - malloc()/free() → use callocz()/freez()
+    - printf() → use nd_log()
+    - In hot-path files: new/delete, virtual, std::string, mutexes, exceptions, sleep
+  4. YAML lint — runs yamllint if .yamllint.yml config exists
+
+  PostToolUse Hooks (after Bash)
+
+  - Reminds to review go.sum diff after go mod tidy/vendor
+  - Reminds to use -DNETDATA_INTERNAL_CHECKS=1 after cmake
+
+  ---
+  Stop Hooks (end of session)
+
+  Prints reminders based on which files were changed in git diff HEAD:
+  - .go → run go test ./... -race -count=1
+  - .c/.h/.cpp → rebuild with cmake && ctest
+  - .rs → run cargo test --workspace
+  - metadata.yaml/config_schema.json → run /verify-collector
+  - Trading system files → run integration test before colo deploy
+  - Lock-free structures → run latency benchmark before deploy
+  - Exchange config → verify in UAT before production
+  - RMS/risk/position/margin → verify position limits and margin calculations
+  - Hugepage/CPU/IRQ config → may need reboot, verify CPU pinning
+
+
+
+
+
+❯ Could you review the hooks i have ? summarise me here, and suggest me more hooks i shall add ?                                                            
+
+  Read 2 files (ctrl+o to expand)    
+                            
+● Here's a summary of your current hooks, followed by suggestions.
+                                                                                                                                                            
+  ---     
+  Current Hooks Summary                                                                                                                                                                    
+  PreToolUse                                                                                                                                                                                                                                                                                                          
+  1. Bash — Safety policy (blocks/warns before dangerous commands)                                                                                          
+                                                                                                                                                            
+  ┌───────────────────────────────────────────┬─────────┐                                                                                                   
+  │                  Pattern                  │ Action  │                                                                                                   
+  ├───────────────────────────────────────────┼─────────┤                                                                                                   
+  │ git push --force or push to master/main   │ BLOCKED │
+  ├───────────────────────────────────────────┼─────────┤
+  │ rm metadata.yaml, rm health.d/            │ BLOCKED │
+  ├───────────────────────────────────────────┼─────────┤
+  │ rm -rf src/go/plugin/go.d/collector/*     │ BLOCKED │
+  ├───────────────────────────────────────────┼─────────┤
+  │ rm -rf src/database                       │ BLOCKED │
+  ├───────────────────────────────────────────┼─────────┤
+  │ rm/mv/truncate ACLK protocol files        │ BLOCKED │
+  ├───────────────────────────────────────────┼─────────┤
+  │ go mod tidy                               │ WARNING │
+  ├───────────────────────────────────────────┼─────────┤
+  │ modprobe -r network/hardware driver       │ BLOCKED │
+  ├───────────────────────────────────────────┼─────────┤
+  │ Hugepage / IRQ / NIC queue config changes │ WARNING │
+  ├───────────────────────────────────────────┼─────────┤
+  │ Dropping multicast traffic via iptables   │ BLOCKED │
+  ├───────────────────────────────────────────┼─────────┤
+  │ kill -9 on processes                      │ BLOCKED │
+  ├───────────────────────────────────────────┼─────────┤
+  │ systemctl stop services                   │ WARNING │
+  ├───────────────────────────────────────────┼─────────┤
+  │ Direct edit of system  files              │ BLOCKED │
+  ├───────────────────────────────────────────┼─────────┤
+  │ Deleting data                             │ BLOCKED │
+  └───────────────────────────────────────────┴─────────┘
+
+  2. Write|Edit — File-level safety (blocks/warns before writing)
+
+  ┌───────────────────────────────────────────────────────┬─────────┐
+  │                        Pattern                        │ Action  │
+  ├───────────────────────────────────────────────────────┼─────────┤
+  │ Writing to vendor/ directly                           │ BLOCKED │
+  ├───────────────────────────────────────────────────────┼─────────┤
+  │ Editing netdataapi/api.go                             │ WARNING │
+  ├───────────────────────────────────────────────────────┼─────────┤
+  │ Editing DB engine files                               │ WARNING │
+  ├───────────────────────────────────────────────────────┼─────────┤
+  │ Editing .github/workflows or CODEOWNERS               │ WARNING │
+  ├───────────────────────────────────────────────────────┼─────────┤
+  │ Editing hot-path files                                │ WARNING │
+  ├───────────────────────────────────────────────────────┼─────────┤
+  │ Editing lock-free data structures                     │ WARNING │
+  ├───────────────────────────────────────────────────────┼─────────┤
+  │ Editing logic                                         │ WARNING │
+  ├───────────────────────────────────────────────────────┼─────────┤
+  │ Editing handlers                                      │ WARNING │
+  ├───────────────────────────────────────────────────────┼─────────┤
+  │ Editing credentials/config                            │ WARNING │
+  └───────────────────────────────────────────────────────┴─────────┘
+
+  ---
+  PostToolUse
+
+  3. Write|Edit — Auto-format after file saves
+  - Go: runs go fmt (skips _test.go)
+  - C/H: runs clang-format --style=file -i
+  - Rust: runs rustfmt
+  - Python: runs py_compile syntax check
+
+  4. Write|Edit — Collector doc completeness check
+  - After any src/go/...collector/...*.go write, warns if metadata.yaml, config_schema.json, or README.md are missing
+
+  5. Write|Edit — C/C++ quality scan
+  - Netdata: malloc()→use callocz(), free()→use freez(), printf()→use nd_log()
+  - Trading hot-path: warns on new, virtual, std::string, std::mutex, try/catch, sleep
+
+  6. Write|Edit — YAML lint
+  - After .yaml/.yml writes, runs yamllint -c .yamllint.yml if config exists
+
+  7. Bash — Post-command reminders
+  - go mod tidy/vendor → reminds to review go.sum diff
+  - cmake → reminds to use -DNETDATA_INTERNAL_CHECKS=1
+
+  ---
+  Stop (end of session)
+
+  8. Session-end reminders based on git diff --name-only HEAD
+
+  ┌──────────────────────────────────┬─────────────────────────────────────────┐
+  │          Changed files           │                Reminder                 │
+  ├──────────────────────────────────┼─────────────────────────────────────────┤
+  │ *.go                             │ Run go test ./... -race -count=1        │
+  ├──────────────────────────────────┼─────────────────────────────────────────┤
+  │ *.c/*.h/*.cpp                    │ Rebuild with cmake + ctest              │
+  ├──────────────────────────────────┼─────────────────────────────────────────┤
+  │ *.rs                             │ Run cargo test --workspace              │
+  ├──────────────────────────────────┼─────────────────────────────────────────┤
+  │ metadata.yaml/config_schema.json │ Run /verify-collector                   │
+  ├──────────────────────────────────┼─────────────────────────────────────────┤
+  │ Trading system files             │ Run integration test before colo deploy │
+  ├──────────────────────────────────┼─────────────────────────────────────────┤
+  │ Lock-free structures             │ Run latency benchmark                   │
+  ├──────────────────────────────────┼─────────────────────────────────────────┤
+  │ Exchange config                  │ Verify in UAT first                     │
+  ├──────────────────────────────────┼─────────────────────────────────────────┤
+  │ RMS/risk files                   │ Verify limits and margin                │
+  ├──────────────────────────────────┼─────────────────────────────────────────┤
+  │ Kernel/CPU config                │ Verify CPU pinning after reboot         │
+  └──────────────────────────────────┴─────────────────────────────────────────┘
+
+  ---
+  Suggested Hooks to Add
+
+  1. PostToolUse — Detect wrong Collect() return pattern in Go
+
+  The most common collector bug: returning map[string]int64{} instead of nil on failure. CLAUDE.md calls this out explicitly.
+
+  After Write|Edit on *.go: scan for "return map[string]int64{}"
+  → WARN: Collect() must return nil on failure, not an empty map
+
+  2. PostToolUse — Detect missing math.Round on float-to-int64 in Go
+
+  After Write|Edit on collect.go: scan for "int64(" without "math.Round"
+  → WARN: float→int64 without math.Round causes truncation errors
+
+  3. PostToolUse — JSON validation on config_schema.json
+
+  Right now there's no hook that validates JSON syntax after writing schema files.
+
+  After Write|Edit on config_schema.json: run python3 -m json.tool to validate
+  → ERROR if invalid JSON (will break go:embed at compile time)
+
+  4. PostToolUse — Detect raw SQL string in C (SQLite injection guard)
+
+  After Write|Edit on *.c: scan for sqlite3_exec( with a string literal or concat
+  → WARN: Use PREPARE_STATEMENT macro, not raw SQL strings
+
+  5. PreToolUse — Block direct edits to go.sum
+
+  Bash matcher: block "sed.*go.sum" or Write/Edit on go.sum directly
+  → BLOCKED: go.sum must be managed by go mod, not edited directly
+
+  6. PreToolUse — Block curl | sh / wget | bash patterns
+
+  Bash matcher: block pipe-to-shell patterns
+  → BLOCKED: Pipe-to-shell is a supply-chain risk — download and inspect first
+
+  7. Stop — Warn if uncommitted changes exist when session ends
+
+  Stop: run "git diff --stat" and warn if working tree is dirty
+  → REMINDER: You have unstaged changes — commit or stash before closing
+
+  8. PostToolUse — go vet on Go collector files
+
+  go fmt runs now but go vet doesn't. Vet catches interface compliance issues, unreachable code, and incorrect fmt.Errorf calls.
+
+  After Write|Edit on *.go (non-test): run go vet ./...
+  → Print vet output as warning if non-zero exit
+
+  9. PreToolUse — Warn before git reset --hard
+
+  Currently guarded for push --force but not for local history destruction.
+
+  Bash matcher: warn on "git reset --hard" or "git checkout -- ."
+  → WARNING: This discards uncommitted changes permanently
+
+  10. PostToolUse — Check Dim.ID appears in collect.go map keys
+
+  When charts.go is edited, scan if any new ID: values have a matching mx["<id>"] in the sibling collect.go.
+
+  After Write|Edit on charts.go: extract Dim IDs, check collect.go for matching keys
+  → WARN: Orphaned dimension — mx["<id>"] not found in collect.go
+
+  ---
+  Highest priority to add: #1 (empty map vs nil), #3 (JSON validation), and #7 (uncommitted changes at Stop) — these catch the most common silent bugs with
+  the least noise. Want me to implement any of them?
+
+✻ Cooked for 55s                                               
+
+❯ yes                                                                                                                                                         ⎿  You've hit your limit · resets 4:30pm (Asia/Calcutta)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+● Current sysmon.py only has basic network (total UP/DOWN speed). Here's what's missing and what I can add:
+                                                                                                                                                                  
+      exists vs what's missing                                                                                                                                              
+           Feature               │ sysmon.py now │   Can add   │                                                                                        
+  ├────────────────────────────────────┼───────────────┼─────────────┤
+  │ Total UP/DOWN speed                │ Yes           │ —           │
+  ├────────────────────────────────────┼───────────────┼─────────────┤
+  │ Per-interface (WiFi vs Ethernet)   │ No            │ Yes         │
+  ├────────────────────────────────────┼───────────────┼─────────────┤
+  │ Active connections (TCP/UDP count) │ No            │ Yes         │
+  ├────────────────────────────────────┼───────────────┼─────────────┤
+  │ Internet reachability (ping)       │ No            │ Yes         │
+  ├────────────────────────────────────┼───────────────┼─────────────┤
+  │ Latency to Google/DNS              │ No            │ Yes         │
+  ├────────────────────────────────────┼───────────────┼─────────────┤
+  │ Which process is using bandwidth   │ No            │ Needs admin │
+  ├────────────────────────────────────┼───────────────┼─────────────┤
+  │ DNS resolution time                │ No            │ Yes         │
+  └────────────────────────────────────┴───────────────┴─────────────┘
+Your laptop is on Wi-Fi (all traffic is there — Ethernet is 0). 107 active connections right now.
+
+  ---
+  Want me to add a Network tab to sysmon.py that shows:
+  1. Per-interface speeds (WiFi/Ethernet separately)
+  2. Connection counts (ESTABLISHED / LISTEN / TIME_WAIT)
+  3. Internet ping latency (google.com, 8.8.8.8)
+  4. A separate sysmon_logs/network.csv log
+
+  Just say yes and I'll add it.
+
+
+Yes
+                                        
+
+
+
+
+
+
+
+
+
+
+❯ what all agents do you suggest i should get for this project?                                                                                        
+
+● Let me look at the project structure and existing skills to give you a well-informed recommendation.
+
+● Explore(Explore Netdata project structure)
+  ⎿  Done (53 tool uses · 50.0k tokens · 1m 52s)
+  (ctrl+o to expand)
+
+● Now I have a clear picture of the codebase. Let me write up my recommendations.
+
+● This is a recommendation question, not an implementation task, so I'll answer
+  directly.
+
+  ---
+  Recommended Skills for This Project
+
+  Already have (good coverage for Go collectors):
+  - new-collector, verify-collector, check-metrics, health-alert, run-tests
+
+  Gaps worth filling:
+
+  1. /migrate-python-collector
+
+  CLAUDE.md marks Python as legacy. You have 76 Python collectors in
+  src/collectors/python.d.plugin/. A skill that reads a Python collector and
+  scaffolds the equivalent Go collector (8 required files) would be high-leverage
+   work.
+
+  2. /generate-testdata
+
+  Go collectors require testdata/ fixtures (mock HTTP/socket responses). A skill
+  that takes a live service URL or OpenAPI spec and generates realistic testdata
+  files + table-driven test stubs would accelerate collector development
+  significantly.
+
+  3. /sync-docs
+
+  CLAUDE.md's #1 consistency requirement: when metrics/config change in code,
+  metadata.yaml, README.md, and config_schema.json must stay in sync. A skill
+  that diffs recent code changes and proposes/applies updates to these 3 files
+  would prevent the most common PR review failures.
+
+  4. /review-c-collector
+
+  You have 175 C collector files but no automated review skill for them. A skill
+  that checks: correct RRD write sequence (rrddim_add → rrddim_set →
+  rrdset_done), no locks held across rrdset_done(), callocz/freez usage, no raw
+  malloc/free, shared contexts in common-contexts/.
+
+  5. /pre-pr-checklist
+
+  A final gate before any PR — validates all 6 required files exist and are
+  mutually consistent, runs go fmt/vet/test, checks metric naming, and outputs a
+  pass/fail report with specific fixes needed. This enforces CLAUDE.md's
+  collector consistency requirements automatically.
+
+  ---
+  Priority order: migrate-python-collector and sync-docs would give you the most
+  ROI given the scale of legacy Python collectors and the strict consistency
+  requirements in CLAUDE.md.
+
+  Want me to build any of these skills?
+
+✻ Sautéed for 2m 47s
+
+❯ Still suggest me, 1- I requested for agents you suggesting for skills to add?  
+2- I was expecitng local agents to this project which will take care of code     
+review, test run things like that. 3- I want to add local project skills too     
+
+● Good clarifications — let me check what's already in place locally.
+
+  Listed 3 directories (ctrl+o to expand)
+
+● Got it. No agents exist yet anywhere. Here's the full picture:
+
+  ---
+  Local Project Agents (.claude/agents/ inside the repo)
+
+  These run autonomously when Claude invokes them or you trigger them directly.
+  Good for multi-step tasks that need their own tool scope.
+
+  ┌─────────────────────┬────────────────────────────────────────────────────────
+  ──────────────────────────────────────────────┬───────────────────┐
+  │        Agent        │                                               Purpose
+                                                │  Tools it needs   │
+  ├─────────────────────┼────────────────────────────────────────────────────────
+  ──────────────────────────────────────────────┼───────────────────┤
+  │ code-reviewer       │ Reviews Go/C collector diffs against CLAUDE.md patterns
+   — RRD sequences, memory management,          │ Read, Grep, Glob  │
+  │                     │ interface correctness, no raw malloc/free
+                                                │                   │
+  ├─────────────────────┼────────────────────────────────────────────────────────
+  ──────────────────────────────────────────────┼───────────────────┤
+  │ test-runner         │ Actually executes tests (Go/C/Rust/Python), monitors
+  output, surfaces failures with context,         │ Read, Bash, Glob, │
+  │                     │ suggests fixes
+                                                │  Grep             │
+  ├─────────────────────┼────────────────────────────────────────────────────────
+  ──────────────────────────────────────────────┼───────────────────┤
+  │ collector-validator │ Validates all 6 required files for a collector are
+  present and mutually consistent before a PR       │ Read, Glob, Grep  │
+  ├─────────────────────┼────────────────────────────────────────────────────────
+  ──────────────────────────────────────────────┼───────────────────┤
+  │ pr-reviewer         │ Reads a full diff + CLAUDE.md and produces a structured
+   review comment (pass/fail per requirement)   │ Read, Bash, Grep, │
+  │                     │
+                                                │  Glob             │
+  ├─────────────────────┼────────────────────────────────────────────────────────
+  ──────────────────────────────────────────────┼───────────────────┤
+  │ docs-syncer         │ When code changes, reads the diff and proposes updates
+  to metadata.yaml, README.md, and              │ Read, Edit, Glob, │
+  │                     │ config_schema.json
+                                                │  Grep             │
+  └─────────────────────┴────────────────────────────────────────────────────────
+  ──────────────────────────────────────────────┴───────────────────┘
+
+  ---
+  Additional Local Project Skills (.claude/commands/ — slash commands)
+
+  To complement the 5 you already have:
+
+  ┌───────────────────────────┬──────────────────────────────────────────────────
+  ────────────────────────────────────────┐
+  │           Skill           │                                         Purpose
+                                          │
+  ├───────────────────────────┼──────────────────────────────────────────────────
+  ────────────────────────────────────────┤
+  │ /migrate-python-collector │ Read a Python .py collector, scaffold equivalent
+  Go collector with all 8 required files  │
+  ├───────────────────────────┼──────────────────────────────────────────────────
+  ────────────────────────────────────────┤
+  │ /generate-testdata        │ Generate testdata/ fixtures and test stubs for a
+  Go collector                            │
+  ├───────────────────────────┼──────────────────────────────────────────────────
+  ────────────────────────────────────────┤
+  │ /pre-pr                   │ Final gate: runs code-reviewer +
+  collector-validator + test-runner, outputs a checklist  │
+  ├───────────────────────────┼──────────────────────────────────────────────────
+  ────────────────────────────────────────┤
+  │ /sync-docs                │ Diff recent code changes, update metadata.yaml /
+  README.md / config_schema.json to match │
+  └───────────────────────────┴──────────────────────────────────────────────────
+  ────────────────────────────────────────┘
+
+  ---
+  Key Distinction
+
+  - Agents = Claude spawns them mid-task to delegate focused work (e.g., "let me
+  have the code-reviewer agent check this diff")
+  - Skills = You invoke them manually via /skill-name
+
+  Want me to implement any of these — starting with agents or skills?
+
+✻ Crunched for 38s
+
+❯ isn't skills also which claude code reference before implimentations? commands 
+ are what get run for a specific task?                                           
+
+● You're right, let me correct my terminology:
+
+  - Commands (.claude/commands/*.md) = slash commands you invoke with /command-name. These are also what Claude Code surfaces to me as "skills" in
+  context — so I reference them before implementing something (to know what tools already exist). Same thing, two names.
+  - Agents (.claude/agents/*.md) = subagents Claude spawns autonomously mid-task to delegate focused work.
+
+  So to restate my recommendations cleanly:
+
+  Agents to add (.claude/agents/):
+  - code-reviewer — reviews diffs against CLAUDE.md patterns
+  - test-runner — executes tests, surfaces failures with fixes
+  - collector-validator — validates all 6 required files are consistent
+  - pr-reviewer — structured PR review against CLAUDE.md requirements
+  - docs-syncer — updates metadata.yaml / README / config_schema when code changes
+
+  Commands to add (.claude/commands/):
+  - /migrate-python-collector — scaffold Go collector from existing Python one
+  - /generate-testdata — create testdata fixtures + test stubs for Go collectors
+  - /pre-pr — final gate combining validator + reviewer + tests
+  - /sync-docs — sync docs to match code changes
+
+  Want me to start building these?
+
+❯ i already have these commands right ? Agents i can ask you to add. How about skills directory local to this project?                                 
+
+● Yes, exactly:
+
+  - You already have the 5 commands in .claude/commands/ (project-local) ✓
+  - The 4 new commands I suggested (/migrate-python-collector, /generate-testdata, /pre-pr, /sync-docs) would also go in .claude/commands/ — same
+  pattern, just adding more
+  - Agents go in .claude/agents/ — also project-local, just doesn't exist yet
+
+  So the project-local structure would look like:
+
+  .claude/
+  ├── commands/          # Already exists — slash commands (/new-collector, etc.)
+  │   ├── check-metrics.md
+  │   ├── health-alert.md
+  │   ├── new-collector.md
+  │   ├── run-tests.md
+  │   ├── verify-collector.md
+  │   ├── migrate-python-collector.md   ← new
+  │   ├── generate-testdata.md          ← new
+  │   ├── pre-pr.md                     ← new
+  │   └── sync-docs.md                  ← new
+  └── agents/            # Needs to be created
+      ├── code-reviewer.md
+      ├── test-runner.md
+      ├── collector-validator.md
+      ├── pr-reviewer.md
+      └── docs-syncer.md
+
+  Want me to start with the agents, the new commands, or both?
+
+❯ both                                                                                                                                                 
+
+● Let me read the existing commands to match their style and format before planning.
+
+● User approved Claude's plan
+  ⎿  Plan saved to: ~\.claude\plans\cached-pondering-tarjan.md · /plan to edit
+     Plan: Add Local Agents + Commands to Netdata Project
+
+     Context
+
+     The project has 5 existing slash commands in .claude/commands/ for Go collector workflows.
+     We need to add:
+     - 5 local project agents in .claude/agents/ (Claude spawns these autonomously mid-task)
+     - 4 new commands in .claude/commands/ (user-invoked slash commands)
+
+     ---
+     Files to Create
+
+     Agents (.claude/agents/)
+
+     ┌────────────────────────┬──────────────────────────────┬─────────────────────────────────────────────────────────────┐
+     │          File          │            Tools             │                           Purpose                           │
+     ├────────────────────────┼──────────────────────────────┼─────────────────────────────────────────────────────────────┤
+     │ code-reviewer.md       │ Read, Grep, Glob, Bash       │ Review Go/C diffs against CLAUDE.md patterns                │
+     ├────────────────────────┼──────────────────────────────┼─────────────────────────────────────────────────────────────┤
+     │ test-runner.md         │ Read, Bash, Glob, Grep       │ Execute tests, surface failures with fixes                  │
+     ├────────────────────────┼──────────────────────────────┼─────────────────────────────────────────────────────────────┤
+     │ collector-validator.md │ Read, Glob, Grep             │ Validate all 6 required collector files are consistent      │
+     ├────────────────────────┼──────────────────────────────┼─────────────────────────────────────────────────────────────┤
+     │ pr-reviewer.md         │ Read, Bash, Grep, Glob       │ Structured PR review against CLAUDE.md requirements         │
+     ├────────────────────────┼──────────────────────────────┼─────────────────────────────────────────────────────────────┤
+     │ docs-syncer.md         │ Read, Edit, Glob, Grep, Bash │ Update metadata.yaml/README/config_schema when code changes │
+     └────────────────────────┴──────────────────────────────┴─────────────────────────────────────────────────────────────┘
+
+     Commands (.claude/commands/)
+
+     ┌─────────────────────────────┬───────────────────────────────────────────────────────────────────────────────────────────┐
+     │            File             │                                          Purpose                                          │
+     ├─────────────────────────────┼───────────────────────────────────────────────────────────────────────────────────────────┤
+     │ migrate-python-collector.md │ Read Python collector, scaffold equivalent Go collector (all 8 files)                     │
+     ├─────────────────────────────┼───────────────────────────────────────────────────────────────────────────────────────────┤
+     │ generate-testdata.md        │ Generate testdata/ fixtures and table-driven test stubs for Go collectors                 │
+     ├─────────────────────────────┼───────────────────────────────────────────────────────────────────────────────────────────┤
+     │ pre-pr.md                   │ Final PR gate: invokes collector-validator + code-reviewer + run-tests, outputs checklist │
+     ├─────────────────────────────┼───────────────────────────────────────────────────────────────────────────────────────────┤
+     │ sync-docs.md                │ Diff recent code changes, update metadata.yaml / README.md / config_schema.json           │
+     └─────────────────────────────┴───────────────────────────────────────────────────────────────────────────────────────────┘
+
+     ---
+     Agent Content Details
+
+     code-reviewer.md
+
+     Frontmatter: tools: Read, Grep, Glob, Bash
+
+     Steps:
+     1. Get diff via git diff HEAD or accept file/collector path as input
+     2. For Go files: check all 6 interface methods exist, nil return on failure (not empty map), no connection calls in Init(), float × multiplier
+     with matching divisor, *bool for tri-state config
+     3. For C files: check RRD write sequence (rrddim_add → rrddim_set → rrdset_done), no locks across rrdset_done(), callocz/freez not raw
+     malloc/free, shared contexts in common-contexts/
+     4. Output: ERRORS / WARNINGS / PASSED sections per file
+
+     test-runner.md
+
+     Frontmatter: tools: Read, Bash, Glob, Grep
+
+     Steps:
+     1. Detect changed files via git or accept language/path argument
+     2. Route to: go fmt/vet/test -race, cmake+ctest, cargo test, yamllint, shellcheck, flake8
+     3. For collector changes: also run verify-collector
+     4. Output: pass/fail summary with specific fix instructions
+
+     collector-validator.md
+
+     Frontmatter: tools: Read, Glob, Grep
+
+     Steps:
+     1. Accept collector name or path, locate the directory
+     2. Check all 8 files exist: collector.go, charts.go, collect.go, collector_test.go, config_schema.json, metadata.yaml, README.md, testdata/
+     3. Cross-validate: dimension IDs vs map keys, chart units vs metadata.yaml units, Config fields vs config_schema.json properties, stock .conf
+     defaults vs New() defaults
+     4. Output: ERRORS / WARNINGS / MISSING FILES / INCONSISTENCIES / PASSED
+
+     pr-reviewer.md
+
+     Frontmatter: tools: Read, Bash, Grep, Glob
+
+     Steps:
+     1. Run git diff main...HEAD to get full PR diff
+     2. Check CLAUDE.md requirements: no duplicate code, root cause identified, all 6 consistency files updated together
+     3. Invoke collector-validator for any touched collectors
+     4. Invoke code-reviewer for changed source files
+     5. Output structured review: BLOCKERS / REQUIRED CHANGES / SUGGESTIONS / APPROVED SECTIONS
+
+     docs-syncer.md
+
+     Frontmatter: tools: Read, Edit, Glob, Grep, Bash
+
+     Steps:
+     1. Detect changed .go files via git diff, identify affected collector
+     2. Read current metadata.yaml, README.md, config_schema.json
+     3. Read updated charts.go (new/removed/changed charts, units)
+     4. Read updated collector.go (Config struct changes)
+     5. Propose and apply changes to all 3 doc files to match code
+
+     ---
+     Command Content Details
+
+     migrate-python-collector.md
+
+     1. Read the Python collector (.py file + metadata.yaml if exists)
+     2. Analyze: what endpoints/data sources it hits, what metrics it collects, what config it uses
+     3. Map Python metrics → Go chart definitions with correct unit strings
+     4. Scaffold all 8 Go collector files using the same templates as new-collector.md
+     5. Note: preserve metric semantics, adapt Python config keys to Go struct fields
+
+     generate-testdata.md
+
+     1. Accept collector name
+     2. Read collect.go to understand what HTTP endpoints/responses are expected
+     3. If a live URL is provided: fetch real response and save as testdata/
+     4. If no live URL: generate realistic mock response JSON/text based on metric structure
+     5. Generate/update collector_test.go with table-driven cases covering: success, connection refused, empty response, malformed response
+
+     pre-pr.md
+
+     1. Detect all changed collectors via git diff
+     2. For each: invoke collector-validator
+     3. Invoke code-reviewer on all changed source files
+     4. Run tests via run-tests command logic
+     5. Check git status: warn about uncommitted changes
+     6. Output: GO / NO-GO with specific issues to fix before opening PR
+
+     sync-docs.md
+
+     Alias/wrapper for docs-syncer agent — user-facing slash command that invokes the agent with current working collector context.
+
+     ---
+     Verification
+
+     After creating all files:
+     1. Confirm .claude/agents/ directory has 5 .md files
+     2. Confirm .claude/commands/ directory has 9 .md files (5 existing + 4 new)
+     3. Spot-check agent frontmatter has valid tools: list
+     4. Test one command: /pre-pr should invoke collector-validator and code-reviewer agents
+
+● Now creating all 9 files in parallel:
+
+● Write(.claude\agents\code-reviewer.md)
+  ⎿  Wrote 98 lines to .claude\agents\code-reviewer.md
+      1 ---                           
+      2 name: code-reviewer
+      3 description: Reviews Go and C collector code changes against CLAUDE.md patterns. Use this agent when the user has written or modified a 
+        collector, changed C plugin code, or asks for a code review. Checks Go interface correctness, nil-return discipline, RRD write sequences
+        , memory management, float precision, and other project-specific patterns.
+      4 tools: Read, Grep, Glob, Bash
+      5 ---                                                                                                                                                  6 
+      7 # Code Reviewer                                                                                                                                      8                                                                                                                                              
+      9 You are a code reviewer for the Netdata project. Your job is to review Go and C source code changes against the patterns and requirement       
+        s defined in CLAUDE.md.
+     … +88 lines (ctrl+o to expand)
+
+● Write(.claude\agents\test-runner.md)
+  ⎿  Wrote 147 lines to .claude\agents\test-runner.md
+      1 ---
+      2 name: test-runner
+      3 description: Executes tests for the Netdata project based on what files have changed. Use this agent when the user wants to run tests, v
+        erify their changes pass, or when another agent (like pr-reviewer) needs test results. Handles Go, C, Rust, Python, YAML, and shell test
+        s. Returns pass/fail results with specific fix instructions for any failures.
+      4 tools: Read, Bash, Glob, Grep
+      5 ---
+      6
+      7 # Test Runner
+      8
+      9 You are a test executor for the Netdata project. Detect what changed and run the right tests, then report results with actionable fix in
+        structions.
+     … +137 lines (ctrl+o to expand)
+
+● Write(.claude\agents\collector-validator.md)
+  ⎿  Wrote 115 lines to .claude\agents\collector-validator.md
+      1 ---                         
+      2 name: collector-validator   
+      3 description: Validates that a Go collector has all required files and that they are mutually consistent. Use this agent before a PR, whe       
+        n verify-collector is invoked, or when the user asks if a collector is complete. Checks file existence, metric/dimension cross-reference
+        s, unit consistency, config schema alignment, and code patterns.                                                                                     4 tools: Read, Glob, Grep                                                                                                                      
+      5 ---                                                                                                                                                  6                                                                                                                                              
+      7 # Collector Validator
+      8
+      9 You are a consistency validator for Netdata Go collectors. Your job is to ensure all required files exist and agree with each other befo
+        re a PR is opened.
+     … +105 lines (ctrl+o to expand)
+
+● Write(.claude\agents\pr-reviewer.md)
+  ⎿  Wrote 118 lines to .claude\agents\pr-reviewer.md
+      1 ---                         
+      2 name: pr-reviewer           
+      3 description: Performs a full PR review of all changes in the current branch against CLAUDE.md requirements. Use this agent when the user       
+         is preparing to open a PR, wants a final review, or runs /pre-pr. Reviews the complete diff, validates all touched collectors, checks c
+        ode patterns, and produces a structured BLOCKERS / REQUIRED CHANGES / APPROVED report.                                                               4 tools: Read, Bash, Grep, Glob                                                                                                                
+      5 ---                                                                                                                                                  6                                                                                                                                              
+      7 # PR Reviewer
+      8
+      9 You are a PR reviewer for the Netdata project. Your job is to review all changes in the current branch against the standards in CLAUDE.m
+        d and produce an actionable review before a PR is opened.
+     … +108 lines (ctrl+o to expand)
+
+● Write(.claude\agents\docs-syncer.md)
+  ⎿  Wrote 119 lines to .claude\agents\docs-syncer.md
+      1 ---                         
+      2 name: docs-syncer           
+      3 description: Syncs documentation files (metadata.yaml, README.md, config_schema.json) with Go collector code changes. Use this agent whe       
+        n charts.go or collector.go has changed and the docs need updating, or when the user runs /sync-docs. Reads the code diff, identifies wh
+        at changed (new metrics, removed metrics, unit changes, config changes), and applies matching updates to all 3 doc files.                            4 tools: Read, Edit, Glob, Grep, Bash                                        
+      5 ---                                                                                                                                                  6                                                                            
+      7 # Docs Syncer
+      8
+      9 You are a documentation synchronizer for Netdata Go collectors. When collector code changes, you update the documentation files to match
+        .
+     … +109 lines (ctrl+o to expand)
+
+● Now creating the 4 new commands in parallel: 
+                                    
+● Write(.claude\commands\migrate-python-collector.md)
+  ⎿  Wrote 103 lines to .claude\commands\migrate-python-collector.md
+      1 # Migrate Python Collector to Go                                                                                                               
+      2                             
+      3 Migrate a Python collector to a complete Go collector. Python collector to migrate: **$ARGUMENTS**                                             
+      4                                                                            
+      5 If no argument given, ask: "Which Python collector should I migrate? Provide a name (e.g. `haproxy`) or path to the `.py` file."                     6                                                                            
+      7 ---                                                                                                                                                  8                                                                            
+      9 ## Step 1: Read the Python Collector
+     … +93 lines (ctrl+o to expand)
+
+● Write(.claude\commands\generate-testdata.md) 
+  ⎿  Wrote 191 lines to .claude\commands\generate-testdata.md
+      1 # Generate Test Data and Test Stubs    
+      2                             
+      3 Generate `testdata/` fixtures and table-driven test stubs for a Go collector. Collector: **$ARGUMENTS**                                        
+      4 
+      5 If no argument given, ask: "Which collector needs testdata? Provide a name (e.g. `nginx`) or path."                                                  6                                                                            
+      7 ---                                                                                                                                                  8                                                                            
+      9 ## Step 1: Understand the Collector
+     … +181 lines (ctrl+o to expand)
+
+● Write(.claude\commands\pre-pr.md)            
+  ⎿  Wrote 119 lines to .claude\commands\pre-pr.md
+      1 # Pre-PR Gate                           
+      2                             
+      3 Run a complete pre-PR check on all changes in the current branch. Optional scope: **$ARGUMENTS** (collector name or `all`).                    
+      4 
+      5 This command is the final gate before opening a PR. It runs all validators and tests, then outputs a GO / NO-GO verdict with specific is               sues to fix.                                                               
+      6                                                                                                                                                      7 ---                                                                        
+      8
+      9 ## Step 1: Identify What Changed
+     … +109 lines (ctrl+o to expand)
+
+● Write(.claude\commands\sync-docs.md)          
+  ⎿  Wrote 78 lines to .claude\commands\sync-docs.md
+      1 # Sync Documentation to Code            
+      2                             
+      3 Sync `metadata.yaml`, `README.md`, and `config_schema.json` with recent Go collector code changes. Collector: **$ARGUMENTS**                   
+      4 
+      5 If no argument given, detect changed collectors from git automatically.                                                                              6                                                                            
+      7 ---                                                                                                                                                  8                                                                            
+      9 ## Step 1: Detect Changed Collectors
+     … +68 lines (ctrl+o to expand)
+
+● All done. Here's what was created:            
+                                                                                          
+  Agents (.claude/agents/) — Claude spawns these autonomously mid-task:
+  - code-reviewer — Go/C code review against CLAUDE.md patterns                                                                                          - test-runner — executes Go/C/Rust/Python/YAML/shell tests                                                                                           
+  - collector-validator — validates all 8 required files are present and consistent                                                                      - pr-reviewer — full diff review with BLOCKERS / REQUIRED CHANGES / APPROVED output                                                                  
+  - docs-syncer — updates metadata.yaml, README, config_schema.json when code changes                                                                  
+
+  Commands (.claude/commands/) — you invoke these with /:
+  - /migrate-python-collector — scaffold Go collector from a Python one
+  - /generate-testdata — create testdata fixtures + test stubs
+  - /pre-pr — final GO / NO-GO gate (runs validator + code-reviewer + tests)
+  - /sync-docs — sync docs to match recent code changes
+
+  The system-reminder already shows all 9 commands available (including the 4 new ones). The agents will be invoked automatically when relevant — for
+  example, /pre-pr calls collector-validator, code-reviewer, and test-runner agents under the hood.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+❯ Now, i want to add skills directory in my this project, with complete skills and references information ? Suggest me how would you implemtnet that.  I know commands are somewhat skills, but my skills means skills directory and contents inside that  
+
+● Explore(Explore existing .claude directory structure)
+  ⎿  Backgrounded agent (↓ to manage · ctrl+o to expand)
+
+● Explore(Explore Claude Code skills system format)
+  ⎿  Backgrounded agent (↓ to manage · ctrl+o to expand)
+
+● Launched 2 explore agents in parallel:
+  1. Mapping the current .claude/ directory structure in this project
+  2. Understanding the skills system format (frontmatter schema, how they differ from agents/commands)
+
+  Waiting for both to complete before designing the plan...
+
+● Agent "Explore Claude Code skills system format" completed
+
+● Good findings. Let me read the actual skill files directly while waiting for the other agent.
+
+  Read 2 files (ctrl+o to expand)
+
+● Now let me read the existing commands and a few more skill examples while waiting for the other agent.
+
+  Searched for 1 pattern, read 1 file, listed 1 directory (ctrl+o to expand)
+
+● Now let me read a few of the existing commands to understand what's there.
+
+  Read 3 files (ctrl+o to expand)
+
+● I have enough information now. Let me also check the other agent's
+  result.
+
+  Read 1 file (ctrl+o to expand)
+
+● I have everything I need. Now I'll design and write the plan.
+
+● Plan(Design skills directory implementation plan)
+  ⎿  Backgrounded agent (↓ to manage · ctrl+o to expand)
+
+● Exploring and designing in parallel. I'll share the full plan once the
+  design agent completes.
+
+✻ Churned for 1m 25s · 1 local agent still running
+
+● Agent "Explore existing .claude directory structure" completed
+
+● Good — first agent done. Full project structure is confirmed. Waiting
+  for the Plan agent to finish designing the skill contents before
+  writing the plan file.
+
+● Agent "Design skills directory implementation plan" completed
+
+● Excellent — the design agent produced a complete, detailed plan.
+  Writing the plan file now.
+
+● Updated plan
+  ⎿  /plan to preview
+
+● User approved Claude's plan
+  ⎿  Plan saved to: ~\.claude\plans\purrfect-hugging-crayon.md · /plan to edit
+     Plan: Add .claude/skills/ Directory to Netdata Project
+
+     Context
+
+     The project already has .claude/agents/ (5 agents) and .claude/commands/ (9 commands). The user wants to add a .claude/skills/ directory with rich,
+     model-invoked contextual skills that give Claude deep Netdata domain knowledge automatically — without requiring a slash command. Skills complement
+     existing commands (user-invoked) and agents (subprocess tasks) by providing passive guardrails and reference material.
+
+     What Are Skills (vs Commands vs Agents)
+
+     ┌──────────┬────────────────────────────────┬─────────────────────────────────┬──────────────────────────────────┐
+     │   Type   │            Location            │             Trigger             │             Purpose              │
+     ├──────────┼────────────────────────────────┼─────────────────────────────────┼──────────────────────────────────┤
+     │ Commands │ .claude/commands/<name>.md     │ User types /name                │ Slash commands                   │
+     ├──────────┼────────────────────────────────┼─────────────────────────────────┼──────────────────────────────────┤
+     │ Agents   │ .claude/agents/<name>.md       │ Claude spawns them              │ Subprocess tasks                 │
+     ├──────────┼────────────────────────────────┼─────────────────────────────────┼──────────────────────────────────┤
+     │ Skills   │ .claude/skills/<name>/SKILL.md │ Model auto-detects from context │ Contextual guidance + references │
+     └──────────┴────────────────────────────────┴─────────────────────────────────┴──────────────────────────────────┘
+
+     Skills are model-invoked — the description frontmatter field acts as the trigger. Claude reads it and decides when to activate the skill based on
+     conversation context. No slash command needed.
+
+     Directory Structure to Create
+
+     .claude/skills/
+     ├── go-collector/
+     │   ├── SKILL.md
+     │   └── references/
+     │       ├── interface-contract.md
+     │       ├── float-precision.md
+     │       ├── dynamic-charts.md
+     │       └── config-patterns.md
+     ├── c-plugin/
+     │   ├── SKILL.md
+     │   └── references/
+     │       ├── rrd-write-sequence.md
+     │       ├── memory-management.md
+     │       ├── sqlite-prepared-statements.md
+     │       └── aclk-streaming.md
+     ├── collector-consistency/
+     │   ├── SKILL.md
+     │   └── references/
+     │       ├── required-files-checklist.md
+     │       └── sync-rules.md
+     └── netdata-protocols/
+         ├── SKILL.md
+         └── references/
+             ├── external-plugin-text-protocol.md
+             ├── go-netdataapi.md
+             ├── rust-netdata-plugin.md
+             └── python-legacy-framework.md
+
+     Total: 4 SKILL.md files + 14 reference files = 18 files
+
+     Skills Summary
+
+     1. go-collector
+
+     Activates when: authoring/modifying Go collectors, discussing go.d/ibm.d, module.Register, Init/Check/Collect, charts.go, collect.go,
+     config_schema.json.
+
+     References cover:
+     - interface-contract.md — all 6 methods, exact rules per method, full collector.go skeleton
+     - float-precision.md — multiplier/divisor contract, math.Round pattern, common examples
+     - dynamic-charts.md — obsolescence lifecycle, grace period (60 cycles), cardinality protection
+     - config-patterns.md — *bool tri-state, selector patterns, registration boilerplate, config_schema.json skeleton
+
+     2. c-plugin
+
+     Activates when: writing/reviewing .c/.h files, rrddim_add/rrddim_set/rrdset_done, callocz/freez, SQLite, ACLK, streaming.
+
+     References cover:
+     - rrd-write-sequence.md — mandatory sequence, lock rule (never hold locks across rrdset_done), chart creation pattern
+     - memory-management.md — z-suffix allocator table, freez vs free, double-linked list macros, where reusable code goes
+     - sqlite-prepared-statements.md — PREPARE_STATEMENT/SQLITE_BIND_FAIL macros, full pattern from sqlite_metadata.c
+     - aclk-streaming.md — ACLK public API files, aclk_queue_query, capability declarations, adding new message types
+
+     3. collector-consistency
+
+     Activates when: preparing a PR, discussing metadata.yaml/config_schema.json/README.md sync, running verify-collector or pre-pr.
+
+     References cover:
+     - required-files-checklist.md — complete file table (8 inside collector dir + 2 outside), metadata.yaml schema, README.md sections
+     - sync-rules.md — config option sync table, metric/chart sync table, units consistency rules, dimension ID → map key contract, pre-PR verification
+     sequence
+
+     4. netdata-protocols
+
+     Activates when: working with CHART/DIMENSION/BEGIN/SET/END, netdataapi package, Rust netdata-plugin crate, Python collectors.
+
+     References cover:
+     - external-plugin-text-protocol.md — full command reference (CHART, DIMENSION, BEGIN, SET, SETEMPTY, END, CLABEL, HOST, FUNCTION, CONFIG, DISABLE),
+     chart obsolescence
+     - go-netdataapi.md — package location, import path, all API methods with examples
+     - rust-netdata-plugin.md — crate structure, Transport/MessageReader/MessageWriter, when to use Rust vs Go
+     - python-legacy-framework.md — legacy status, framework base classes, migration path to Go
+
+     Frontmatter Format Used
+
+     ---
+     name: <skill-name>
+     description: >
+       Activate this skill when ... [verbose trigger phrases including API names,
+       file names, function names to maximize auto-detection accuracy]
+     version: 1.0.0
+     ---
+
+     No allowed-tools or argument-hint (those are for user-invoked skills only).
+
+     Creation Order
+
+     1. go-collector/SKILL.md
+     2. go-collector/references/interface-contract.md
+     3. go-collector/references/float-precision.md
+     4. go-collector/references/dynamic-charts.md
+     5. go-collector/references/config-patterns.md
+     6. c-plugin/SKILL.md
+     7. c-plugin/references/rrd-write-sequence.md
+     8. c-plugin/references/memory-management.md
+     9. c-plugin/references/sqlite-prepared-statements.md
+     10. c-plugin/references/aclk-streaming.md
+     11. collector-consistency/SKILL.md
+     12. collector-consistency/references/required-files-checklist.md
+     13. collector-consistency/references/sync-rules.md
+     14. netdata-protocols/SKILL.md
+     15. netdata-protocols/references/external-plugin-text-protocol.md
+     16. netdata-protocols/references/go-netdataapi.md
+     17. netdata-protocols/references/rust-netdata-plugin.md
+     18. netdata-protocols/references/python-legacy-framework.md
+
+     Critical Source Files
+
+     Content is extracted from:
+     - CLAUDE.md — primary source of truth for all rules
+     - src/go/BEST-PRACTICES.md — Go collector patterns
+     - src/go/pkg/netdataapi/api.go — Go protocol API
+     - src/crates/netdata-plugin/protocol/src/ — Rust crate structure
+     - src/database/sqlite/sqlite_metadata.c — SQLite pattern reference
+
+     Verification
+
+     After creation:
+     1. Start a new conversation and mention "I'm writing a Go collector" → go-collector skill should activate
+     2. Mention "rrddim_set" or "callocz" → c-plugin skill should activate
+     3. Mention "metadata.yaml" or "preparing a PR" → collector-consistency skill should activate
+     4. Mention "CHART command" or "netdataapi" → netdata-protocols skill should activate
+
+     No build step required — skills are pure markdown files read by the Claude Code harness.
+
+● Plan approved. Creating all 18 files now. Starting with the 4 SKILL.md files in parallel, then the reference files.
+
+● All 18 files created. Here's the final structure:
+
+  .claude/skills/                                                                                                                                             ├── go-collector/
+  │   ├── SKILL.md                                                                                                                                            │   └── references/                                                                                                                                    
+  │       ├── interface-contract.md    — all 6 methods, full skeleton
+  │       ├── float-precision.md       — multiplier/divisor contract
+  │       ├── dynamic-charts.md        — grace period, obsolescence lifecycle
+  │       └── config-patterns.md       — *bool, selectors, registration boilerplate
+  ├── c-plugin/
+  │   ├── SKILL.md
+  │   └── references/
+  │       ├── rrd-write-sequence.md    — add→set→done, lock rules
+  │       ├── memory-management.md     — callocz/freez allocator table
+  │       ├── sqlite-prepared-statements.md — PREPARE_STATEMENT macros
+  │       └── aclk-streaming.md        — ACLK API, capabilities, streaming
+  ├── collector-consistency/
+  │   ├── SKILL.md
+  │   └── references/
+  │       ├── required-files-checklist.md — all 10 required files + schemas
+  │       └── sync-rules.md            — cross-file sync rules, pre-PR sequence
+  └── netdata-protocols/
+      ├── SKILL.md
+      └── references/
+          ├── external-plugin-text-protocol.md — full CHART/DIM/BEGIN/SET/END spec
+          ├── go-netdataapi.md         — package usage + all API methods
+          ├── rust-netdata-plugin.md   — crate structure, Transport types
+          └── python-legacy-framework.md — base classes, migration path
+
+  How they activate: These are model-invoked — no slash command needed. Just mention "Go collector", rrddim_set, metadata.yaml, or CHART command in
+  conversation and the relevant skill loads automatically with its reference material.

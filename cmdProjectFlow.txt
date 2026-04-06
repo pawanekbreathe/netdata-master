@@ -1,0 +1,465 @@
+● Here is the full flow summary for the Netdata codebase:
+                                                                              
+  ---                                                                            
+  Netdata: Full Data Flow Summary
+                                                                                   ---             
+  1. What Collectors Collect                                                                       
+  Collectors gather 850+ types of metrics across these categories:
+
+  ┌───────────┬───────────────────────────────────────────────────────────────┐
+  │ Category  │                           Examples                            │
+  ├───────────┼───────────────────────────────────────────────────────────────┤
+  │ System    │ CPU per-core, memory, disk I/O, network interfaces, swap      │
+  ├───────────┼───────────────────────────────────────────────────────────────┤
+  │ Processes │ Per-app CPU/memory/disk/FDs (apps.plugin), cgroups for        │
+  │           │ containers                                                    │
+  ├───────────┼───────────────────────────────────────────────────────────────┤
+  │ Kernel    │ eBPF-based I/O patterns, OOM kills, cache stats, syscalls     │
+  ├───────────┼───────────────────────────────────────────────────────────────┤
+  │ Databases │ MySQL, PostgreSQL, MongoDB, Redis, ClickHouse, Elasticsearch  │
+  ├───────────┼───────────────────────────────────────────────────────────────┤
+  │ Web/Proxy │ NGINX, Apache, HAProxy, Traefik, Envoy, PHP-FPM               │
+  ├───────────┼───────────────────────────────────────────────────────────────┤
+  │ Cloud/K8s │ Docker Engine, Kubernetes API Server, Kubelet, AWS RDS        │
+  ├───────────┼───────────────────────────────────────────────────────────────┤
+  │ Generic   │ Prometheus endpoints, StatsD, SNMP, CSV/JSON via Pandas       │
+  └───────────┴───────────────────────────────────────────────────────────────┘
+
+  ---
+  2. Collector Types and Where They Live
+
+  There are three architecturally distinct plugin types:
+
+  A. Internal C Plugins (threads inside the daemon)
+
+  - src/collectors/proc.plugin — reads /proc and /sys directly
+  - src/collectors/apps.plugin — per-process metrics (uses ptrace)
+  - src/collectors/cgroups.plugin — Docker/LXC/K8s container metrics
+  - src/collectors/ebpf.plugin — kernel eBPF programs
+
+  These call the internal RRD API directly: rrddim_add() → rrddim_set() →
+  rrdset_done()
+
+  B. External Plugins via PLUGINSD (separate processes, communicate via stdout)
+
+  - charts.d.plugin (bash), python.d.plugin (Python)
+  - Any script can be a plugin using the text protocol:
+
+  CHART type.id name title units family context line 100 1
+  DIMENSION dim_id dim_name absolute 1 1
+  BEGIN type.id [microseconds_since_last]
+    SET dim_id = 42
+  END
+
+  C. Go Plugin (go.d.plugin — a single external process managing 100+ collectors)
+  - Lives in src/go/plugin/
+  - Each collector implements 6 interface methods: Init, Check, Charts, Collect,
+  Cleanup, Configuration
+  - Collect() returns map[string]int64; the framework handles the stdout protocol  - Auto-discovery, job lifecycle management, retry/backoff logic built-in
+
+  ---
+  3. Where Data Is Stored
+
+  Data flows from collector → RRD structures in memory → storage backend:
+
+  Collector output
+        ↓
+  rrddim_store_metric()  [applies algorithm: absolute / incremental / percentage]        ↓
+  RRDHOST → RRDSET (chart) → RRDDIM (dimension)
+        ↓
+  Storage backend (per tier)
+
+  Three storage backends:
+
+  ┌──────────┬──────────────────────────────────────────────────────┐
+  │   Mode   │                     Description                      │
+  ├──────────┼──────────────────────────────────────────────────────┤
+  │ DBENGINE │ Tiered on-disk time-series DB (default, recommended) │
+  ├──────────┼──────────────────────────────────────────────────────┤
+  │ RAM      │ All in memory, lost on restart                       │
+  ├──────────┼──────────────────────────────────────────────────────┤
+  │ NONE     │ No local storage — stream to parent only             │
+  └──────────┴──────────────────────────────────────────────────────┘
+
+  DBENGINE Tiers (configured at src/database/engine/):
+
+  ┌──────┬────────────┬───────────┬─────────────────────────────┐
+  │ Tier │ Resolution │ Retention │            Notes            │
+  ├──────┼────────────┼───────────┼─────────────────────────────┤
+  │ 0    │ 1 second   │ ~14 days  │ Raw collection              │
+  ├──────┼────────────┼───────────┼─────────────────────────────┤
+  │ 1    │ 1 minute   │ ~3 months │ Auto-aggregated from Tier 0 │
+  ├──────┼────────────┼───────────┼─────────────────────────────┤
+  │ 2    │ 1 hour     │ ~2 years  │ Auto-aggregated from Tier 1 │
+  └──────┴────────────┴───────────┴─────────────────────────────┘
+
+  Data is stored as pages (arrays of time-stamped values), compressed into
+  extents using LZ4, and written to .ndf datafiles. The journal files (.njfv2)
+  act as an on-disk index. Only ~0.5 bytes/sample after compression.
+
+  SQLite databases store metadata/alerts (not metric values):
+  - metadb.db — chart/dimension labels, contexts
+  - health.db — alert history, state transitions
+
+  ---
+  4. Who Visualizes / Serves the Stats
+
+  The same netdata daemon process runs the web server. There is no separate
+  visualization process.
+
+  HTTP Request → port 19999
+        ↓
+  Thread: WEB[1]  (src/web/ + static_threads.c)
+        ↓
+  Query planner (picks best storage tier for requested time range)
+        ↓
+  DBENGINE page cache → decompress if needed → aggregate/downsample
+        ↓
+  JSON/CSV/SVG response
+
+  The dashboard (static HTML/JS) is served from /usr/share/netdata/html/ and
+  calls the HTTP API at /api/v1/data?chart=system.cpu&after=-3600 etc.
+
+  ---
+  5. Full Process Architecture
+
+  netdata daemon (single process)
+  │
+  ├── Thread: WEB[1]         — HTTP API server (port 19999)
+  ├── Thread: PLUGINSD        — orchestrates external plugins
+  │   ├── Process: go.d.plugin   (MySQL, NGINX, Redis, Prometheus, ...)
+  │   ├── Process: python.d.plugin
+  │   └── Process: charts.d.plugin
+  │
+  ├── Thread: proc.plugin     — /proc, /sys reading (CPU, mem, disk, net)
+  ├── Thread: apps.plugin     — per-process metrics
+  ├── Thread: cgroups.plugin  — container metrics
+  ├── Thread: ebpf.plugin     — kernel tracing
+  │
+  ├── Thread: HEALTH          — alert evaluation
+  ├── Thread: ACLK_MAIN       — sync to Netdata Cloud
+  ├── Thread: EXPORTING       — forward to Prometheus/Graphite/etc.
+  │
+  └── DBENGINE (tier 0/1/2)  — on-disk time-series storage
+      └── SQLite (metadata/alerts)
+
+  ---
+  6. End-to-End Example (CPU metric)
+
+  1. proc.plugin reads /proc/stat every 1 second
+  2. Calls rrddim_set("system.cpu", "user", value)
+  3. rrdset_done() triggers algorithm (incremental) → calculates %
+  4. DBENGINE writes value to hot page in Tier 0 cache
+  5. Page fills (1024 points = ~17 min) → compressed to extent → written to .ndf
+  6. Every 60s: Tier 1 aggregator summarizes Tier 0 → writes 1 point to Tier 1
+
+  7. Browser hits: GET /api/v1/data?chart=system.cpu&after=-3600&before=0
+  8. Query planner: 1h of data → use Tier 0 (1s resolution available)
+  9. DBENGINE reads pages from cache or decompresses from disk
+  10. Returns JSON array to browser
+  11. Dashboard renders line chart
+
+  ---
+  Key source files to trace this flow:
+  - src/daemon/main.c — startup, thread orchestration
+  - src/database/rrddim-collection.c — collector → storage write path
+  - src/database/engine/rrdengine.c — DBENGINE core
+  - src/go/plugin/agent/agent.go — Go plugin framework
+  - src/web/ — HTTP API and query engine
+
+
+
+
+
+
+
+
+
+● Here is a complete map of every collector type in this codebase:                   
+                                                                    
+  ---                                                                                
+  Netdata Collector Types                                                            
+                                                                                     
+  1. Internal C Plugins (threads inside the daemon)                                                                                                                       
+  Run inside the netdata process — no IPC overhead.                                                                                              
+  ┌────────────────────────┬──────────────────────────────────────────────────────┐
+  │         Plugin         │                   What it collects                   │
+  ├────────────────────────┼──────────────────────────────────────────────────────┤
+  │ proc.plugin            │ CPU, memory, disk I/O, network — reads /proc & /sys  │
+  ├────────────────────────┼──────────────────────────────────────────────────────┤
+  │ apps.plugin            │ Per-process/app CPU, memory, disk, FDs               │
+  ├────────────────────────┼──────────────────────────────────────────────────────┤
+  │ cgroups.plugin         │ Docker, LXC, Kubernetes container resource metrics   │
+  ├────────────────────────┼──────────────────────────────────────────────────────┤
+  │ ebpf.plugin            │ Kernel internals via eBPF — I/O, OOM kills, cache    │
+  │                        │ hits                                                 │
+  ├────────────────────────┼──────────────────────────────────────────────────────┤
+  │ perf.plugin            │ CPU hardware performance counters                    │
+  ├────────────────────────┼──────────────────────────────────────────────────────┤
+  │ diskspace.plugin       │ Disk usage per mount point                           │
+  ├────────────────────────┼──────────────────────────────────────────────────────┤
+  │ idlejitter.plugin      │ OS scheduling latency (measures timer jitter)        │
+  ├────────────────────────┼──────────────────────────────────────────────────────┤
+  │ ioping.plugin          │ Disk I/O latency (like ioping tool)                  │
+  ├────────────────────────┼──────────────────────────────────────────────────────┤
+  │ timex.plugin           │ System clock synchronization status                  │
+  ├────────────────────────┼──────────────────────────────────────────────────────┤
+  │ slabinfo.plugin        │ Kernel slab allocator memory                         │
+  ├────────────────────────┼──────────────────────────────────────────────────────┤
+  │ debugfs.plugin         │ Kernel debug filesystem metrics                      │
+  ├────────────────────────┼──────────────────────────────────────────────────────┤
+  │ nfacct.plugin          │ Netfilter packet/byte accounting                     │
+  ├────────────────────────┼──────────────────────────────────────────────────────┤
+  │ tc.plugin              │ Traffic control (bandwidth shaping) metrics          │
+  ├────────────────────────┼──────────────────────────────────────────────────────┤
+  │ statsd.plugin          │ Embedded StatsD server — receives UDP metrics from   │
+  │                        │ apps                                                 │
+  ├────────────────────────┼──────────────────────────────────────────────────────┤
+  │ cups.plugin            │ CUPS printing system                                 │
+  ├────────────────────────┼──────────────────────────────────────────────────────┤
+  │ freeipmi.plugin        │ Hardware sensors (temperature, fans, PSU) via IPMI   │
+  ├────────────────────────┼──────────────────────────────────────────────────────┤
+  │ network-viewer.plugin  │ Network socket/connection viewer                     │
+  ├────────────────────────┼──────────────────────────────────────────────────────┤
+  │ systemd-journal.plugin │ systemd journal log ingestion                        │
+  ├────────────────────────┼──────────────────────────────────────────────────────┤
+  │ systemd-units.plugin   │ systemd unit states                                  │
+  ├────────────────────────┼──────────────────────────────────────────────────────┤
+  │ windows.plugin         │ Windows system metrics (WMI/perfcounters)            │
+  ├────────────────────────┼──────────────────────────────────────────────────────┤
+  │ windows-events.plugin  │ Windows Event Log ingestion                          │
+  ├────────────────────────┼──────────────────────────────────────────────────────┤
+  │ xenstat.plugin         │ Xen hypervisor domain metrics                        │
+  ├────────────────────────┼──────────────────────────────────────────────────────┤
+  │ freebsd.plugin         │ FreeBSD-specific OS metrics                          │
+  ├────────────────────────┼──────────────────────────────────────────────────────┤
+  │ macos.plugin           │ macOS-specific OS metrics                            │
+  ├────────────────────────┼──────────────────────────────────────────────────────┤
+  │ log2journal            │ Converts logs → structured journal entries           │
+  └────────────────────────┴──────────────────────────────────────────────────────┘
+
+  ---
+  2. Go Collectors (go.d.plugin — external process)
+
+  Compiled into a single binary go.d.plugin. Each module is a separate collector.
+  Lives in src/go/. Three plugin binaries:
+
+  ┌────────────────┬─────────────────────────────────────────────────────────┐
+  │     Binary     │                         Purpose                         │
+  ├────────────────┼─────────────────────────────────────────────────────────┤
+  │ godplugin      │ Main Go collector host (100+ modules)                   │
+  ├────────────────┼─────────────────────────────────────────────────────────┤
+  │ scriptsdplugin │ Runs shell/script-based collectors via Go orchestration │
+  ├────────────────┼─────────────────────────────────────────────────────────┤
+  │ ibmdplugin     │ IBM-specific collectors                                 │
+  └────────────────┴─────────────────────────────────────────────────────────┘
+
+  Modules cover: MySQL, PostgreSQL, MongoDB, Redis, NGINX, Apache, Kafka, RabbitMQ,
+  Kubernetes, Docker, Prometheus endpoints, SNMP, ClickHouse, Elasticsearch, Traefik,   HAProxy, and 80+ more.
+
+  ---
+  3. Python Collectors (python.d.plugin — external process, legacy)
+
+  Located in src/collectors/python.d.plugin/. Only 5 remain (most migrated to Go):
+
+  ┌───────────┬───────────────────────────────────────────────────────┐
+  │ Collector │                   What it collects                    │
+  ├───────────┼───────────────────────────────────────────────────────┤
+  │ haproxy   │ HAProxy via stats socket                              │
+  ├───────────┼───────────────────────────────────────────────────────┤
+  │ traefik   │ Traefik via API                                       │
+  ├───────────┼───────────────────────────────────────────────────────┤
+  │ pandas    │ Any CSV/JSON/XML/SQL via pandas — generic data source │
+  ├───────────┼───────────────────────────────────────────────────────┤
+  │ go_expvar │ Go applications exposing expvar debug endpoint        │
+  ├───────────┼───────────────────────────────────────────────────────┤
+  │ am2320    │ AM2320 temperature/humidity sensor (IoT)              │
+  └───────────┴───────────────────────────────────────────────────────┘
+
+  ---
+  4. Bash/Shell Collectors (charts.d.plugin — external process, legacy)
+
+  Located in src/collectors/charts.d.plugin/. Very few remain:
+
+  ┌───────────┬──────────────────────────────────────┐
+  │ Collector │           What it collects           │
+  ├───────────┼──────────────────────────────────────┤
+  │ libreswan │ IPSec VPN tunnel statistics          │
+  ├───────────┼──────────────────────────────────────┤
+  │ opensips  │ OpenSIPS SIP server metrics          │
+  ├───────────┼──────────────────────────────────────┤
+  │ example   │ Template for writing bash collectors │
+  └───────────┴──────────────────────────────────────┘
+
+  ---
+  5. Rust Collectors (src/crates/ — external process, emerging)
+
+  Uses the netdata-plugin crate with a tokio-based async codec. Currently used for:
+  - netdata-otel — OpenTelemetry integration
+  - rdp — RDP session metrics
+  - Journal engine components
+
+  ---
+  Summary: Plugin Execution Model
+
+  netdata daemon
+  │
+  ├── [THREAD] proc.plugin, apps.plugin, ebpf.plugin, ...  ← C, in-process
+  │
+  ├── [PROCESS] go.d.plugin          ← Go, via stdout protocol
+  │     └── 100+ collector modules
+  │
+  ├── [PROCESS] python.d.plugin      ← Python, via stdout protocol (legacy)
+  │     └── 5 remaining modules
+  │
+  ├── [PROCESS] charts.d.plugin      ← Bash, via stdout protocol (legacy)
+  │     └── 3 remaining modules
+  │
+  └── [PROCESS] Rust plugins         ← Rust, via stdout protocol (new)
+
+  Direction of travel: C internal plugins for OS-level metrics (fastest), Go for
+  everything application-level (modern), Python/Bash being phased out.
+
+
+
+
+
+
+sysmon.py Resource Usage Analysis                                                                                                                                       
+  Threads                                                                                                                                                              
+  ┌─────────────────────┬───────────────────────────────────────────┐
+  │        Mode         │            Persistent Threads             │
+  ├─────────────────────┼───────────────────────────────────────────┤
+  │ Normal / --log-only │ 1 — main loop thread                      │
+  ├─────────────────────┼───────────────────────────────────────────┤
+  │ --web               │ 2 — main loop + HTTP server daemon thread │
+  └─────────────────────┴───────────────────────────────────────────┘
+
+  Python 3 also quietly adds 1–2 internal runtime threads (finalizer, GC). So in Task   Manager you'll see 3–4 threads even with just the main loop.
+
+  The HTTP server (HTTPServer + serve_forever()) is single-threaded — it handles one
+  browser request at a time, sequentially. There is no thread pool.
+
+  ---
+  Temporary Child Processes (not threads)
+
+  These are subprocess.run() calls — they spawn real OS child processes, block the
+  main thread until done, then exit.
+
+  ┌────────────────────────┬────────────────────────────┬───────────┬────────────┐
+  │          What          │            When            │ Duration  │ Count per  │
+  │                        │                            │           │    hour    │
+  ├────────────────────────┼────────────────────────────┼───────────┼────────────┤
+  │ ping.exe 8.8.8.8       │ Every cycle (5s)           │ ~10–500ms │ 720        │
+  ├────────────────────────┼────────────────────────────┼───────────┼────────────┤
+  │ ping.exe 1.1.1.1       │ Every cycle (5s),          │ ~10–500ms │ 720        │
+  │                        │ sequential after above     │           │            │
+  ├────────────────────────┼────────────────────────────┼───────────┼────────────┤
+  │ powershell.exe         │ Every 3rd cycle (15s)      │ ~1–5s     │ 240        │
+  │ (Get-WinEvent)         │                            │           │            │
+  └────────────────────────┴────────────────────────────┴───────────┴────────────┘
+
+  Key point: Both pings run back-to-back in the same thread. In the worst case (each
+  ping times out at 2s + 1s OS overhead), one cycle can take 6+ seconds before the 5s   sleep — meaning the cycle effectively stretches to 11s. This is a latent bug in
+  the code.
+
+  ---
+  CPU Consumption
+
+  Per 5s cycle (active time):
+    psutil calls (cpu, mem, disk, net, pids)  ~20–80ms   (pids() is slowest: 233
+  procs)
+    psutil.net_connections()                  ~100–400ms  (Windows needs privilege
+  scan)
+    ping 8.8.8.8 subprocess                  ~200–600ms  (subprocess spawn overhead
+  on Windows)
+    ping 1.1.1.1 subprocess                  ~200–600ms
+    CSV writes (3 files)                      <5ms
+    Every 15s: powershell subprocess          ~1,000–5,000ms
+
+  Cycle breakdown:
+    Active work:  ~0.5s – 1.5s  (mostly waiting on subprocesses — I/O wait, not CPU
+  burn)
+    Sleep:        5s
+    Duty cycle:   ~10–25% of wall time "active"
+
+  Actual CPU burn: Very low — subprocesses are sitting idle waiting for
+  network/kernel responses.
+
+  ┌─────────────────────────┬──────────────┐
+  │         Metric          │   Expected   │
+  ├─────────────────────────┼──────────────┤
+  │ Average CPU             │ 0.3% – 1%    │
+  ├─────────────────────────┼──────────────┤
+  │ Spike during powershell │ 2–5% briefly │
+  ├─────────────────────────┼──────────────┤
+  │ Peak (worst case)       │ <5%          │
+  └─────────────────────────┴──────────────┘
+
+  ---
+  Memory Consumption
+
+  ┌───────────────────────────────────┬───────────┐
+  │             Component             │   Size    │
+  ├───────────────────────────────────┼───────────┤
+  │ Python 3 interpreter              │ ~15–20 MB │
+  ├───────────────────────────────────┼───────────┤
+  │ psutil library                    │ ~3–5 MB   │
+  ├───────────────────────────────────┼───────────┤
+  │ sysmon.py code + strings          │ ~1–2 MB   │
+  ├───────────────────────────────────┼───────────┤
+  │ _HTML template (web mode)         │ ~3 KB     │
+  ├───────────────────────────────────┼───────────┤
+  │ CSV row buffers (in-memory)       │ <100 KB   │
+  ├───────────────────────────────────┼───────────┤
+  │ _web_state dict (latest snapshot) │ <10 KB    │
+  ├───────────────────────────────────┼───────────┤
+  │ Total RSS                         │ ~25–35 MB │
+  └───────────────────────────────────┴───────────┘
+
+  Memory is stable — no accumulation. The CSV rows are written to disk immediately
+  and not buffered in memory. Events list (events[-4:]) holds at most a handful of
+  strings.
+
+  ---
+  Disk I/O
+
+  ┌─────────────────────────┬─────────────────────────────┬────────────┐
+  │          File           │        Written every        │  Row size  │
+  ├─────────────────────────┼─────────────────────────────┼────────────┤
+  │ sysmon_logs/stats.csv   │ 5s                          │ ~150 bytes │
+  ├─────────────────────────┼─────────────────────────────┼────────────┤
+  │ sysmon_logs/network.csv │ 5s (per interface, ~3 rows) │ ~200 bytes │
+  ├─────────────────────────┼─────────────────────────────┼────────────┤
+  │ sysmon_logs/events.csv  │ 15s (if events found)       │ ~300 bytes │
+  └─────────────────────────┴─────────────────────────────┴────────────┘
+
+  ~1–2 KB written per cycle — effectively zero disk impact.
+
+  Growth rate: ~10–15 MB/hour of CSV data if events are frequent.
+
+  ---
+  Summary Card
+
+  Mode: normal / --log-only
+    Threads:            1 (+ 2 Python internal)  = 3 total
+    Child processes:    2 ping + 1 powershell per 15s, temp
+    CPU avg:            ~0.5%
+    Memory RSS:         ~28 MB
+    Disk write:         ~1.5 KB / 5s
+
+  Mode: --web added
+    Threads:            2 (+ 2 Python internal)  = 4 total
+    Child processes:    same
+    CPU avg:            ~0.5%  (+tiny per browser refresh)
+    Memory RSS:         ~30 MB  (+3KB HTML, negligible)
+
+  ---
+  One Watchout
+
+  net_connections(kind="inet") on Windows (line 176) sometimes requires admin
+  privileges. If sysmon is running as a normal user, this call either fails silently
+  (caught by except Exception) or takes longer. If you ever see connection counts
+  stuck at 0, that's why.
+
+
